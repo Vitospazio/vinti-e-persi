@@ -101,6 +101,9 @@ td.r,th.r{text-align:right;white-space:nowrap;font-variant-numeric:tabular-nums}
 .btn.ghost.light{color:#1b1a14;border-color:#c9c1a6}
 textarea{font:14px/1.4 ui-monospace,Consolas,monospace;width:100%;min-height:120px;padding:10px;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:var(--ink)}
 details{margin-top:20px}summary{cursor:pointer;font-weight:600;min-height:44px;display:flex;align-items:center}
+.mov{display:flex;flex-wrap:wrap;gap:4px 8px;align-items:baseline;padding:10px 0;border-bottom:1px solid var(--line);font-size:17px}
+.mov span{color:var(--mut);font-size:15px}.mov .eur{font:700 19px Rubik,sans-serif;color:var(--win);white-space:nowrap}
+.link{background:none;border:0;padding:0;font:inherit;color:var(--ink);text-decoration:underline;cursor:pointer}
 .tav{display:flex;flex-wrap:wrap;gap:8px 10px;align-items:center;margin-top:20px;padding:10px 12px;border:1px solid rgba(255,255,255,.25);border-radius:10px;background:rgba(0,0,0,.16);font-size:15px;color:#e3eee6}
 .tav[hidden]{display:none}
 .tav .sp{flex:1 1 14em}
@@ -155,6 +158,13 @@ details{margin-top:20px}summary{cursor:pointer;font-weight:600;min-height:44px;d
         <h2 id="ktitle">Classifica giocatori</h2>
         <div class="axis"><span></span><span>perso</span><span>vinto</span><span></span></div>
         <div class="bars" id="cls"></div>
+        <div style="height:32px"></div>
+      </div>
+      <div id="debBox">
+        <h2>Chi deve a chi</h2>
+        <div id="deb"></div>
+        <p class="note" id="debnote"></p>
+        <div class="act"><button class="btn ghost" id="saldato" type="button">Abbiamo saldato</button></div>
         <div style="height:32px"></div>
       </div>
       <h2 id="btitle">Saldo per gioco</h2>
@@ -235,7 +245,11 @@ try{periodo=localStorage.getItem(LS+":periodo")||"tutto";chi=localStorage.getIte
 players=loadPlayers();
 const saveCache=()=>{if(tavolo)try{localStorage.setItem(LS+":tavolo:"+tavolo,JSON.stringify({rows,players,coda}))}catch(e){}};
 const savePlayers=()=>{if(tavolo)return saveCache();try{localStorage.setItem(LS+":giocatori",JSON.stringify(players))}catch(e){}};
-const tutti=()=>[...new Set([...players,...rows.map(r=>r.p)])];
+/* "Abbiamo saldato" = una riga segnaposto (gioco MARK, importo 0): i debiti si contano solo dopo l'ultima */
+const MARK="__saldato__";
+const partite=()=>rows.filter(r=>r.g!==MARK);
+const ultimoSaldo=()=>rows.filter(r=>r.g===MARK).reduce((a,r)=>!a||r.t>a.t?r:a,null);
+const tutti=()=>[...new Set([...players,...partite().map(r=>r.p)])];
 const num=s=>parseFloat(String(s||"").replace(",","."));
 
 const clean=(id,o)=>({id,p:String(o.p||"Io").trim().slice(0,24)||"Io",g:String(o.g||"").slice(0,40),a:Number(o.a)||0,d:/^\d{4}-\d{2}-\d{2}$/.test(o.d)?o.d:oggi(),n:String(o.n||"").slice(0,80),t:Number(o.t)||0});
@@ -251,7 +265,28 @@ function inPeriodo(r){
   return r.d>=d.getFullYear()+"-"+pad(d.getMonth()+1)+"-"+pad(d.getDate());
 }
 const ord=(a,b)=>a.d<b.d?-1:a.d>b.d?1:a.t-b.t;
-const visibili=()=>rows.filter(r=>inPeriodo(r)&&(!chi||r.p===chi)).sort(ord);
+const visibili=()=>partite().filter(r=>inPeriodo(r)&&(!chi||r.p===chi)).sort(ord);
+function debiti(){
+  const us=ultimoSaldo(),da=us?us.t:0,bal={};
+  for(const r of partite())if(inPeriodo(r)&&r.t>da)bal[r.p]=(bal[r.p]||0)+r.a;
+  const cre=[],deb=[];
+  for(const p in bal){const c=Math.round(bal[p]*100);if(c>0)cre.push({p,c});else if(c<0)deb.push({p,c:-c})}
+  cre.sort((a,b)=>b.c-a.c);deb.sort((a,b)=>b.c-a.c);
+  const tot=cre.reduce((s,x)=>s+x.c,0)-deb.reduce((s,x)=>s+x.c,0),mov=[];
+  for(let i=0,j=0;i<deb.length&&j<cre.length;){const m=Math.min(deb[i].c,cre[j].c);mov.push({da:deb[i].p,a:cre[j].p,c:m});deb[i].c-=m;cre[j].c-=m;if(!deb[i].c)i++;if(!cre[j].c)j++}
+  return{mov,tot,us,vuoto:!Object.keys(bal).length};
+}
+function renderDeb(){
+  const{mov,tot,us,vuoto}=debiti(),vis=chi?mov.filter(m=>m.da===chi||m.a===chi):mov;
+  $("deb").innerHTML=vis.length?vis.map(m=>`<div class="mov"><b>${esc(m.da)}</b><span>dà</span><b class="eur">${esc(eur(m.c/100))}</b><span>a</span><b>${esc(m.a)}</b></div>`).join("")
+    :`<p class="empty">${vuoto?"Nessuna mano da saldare"+(us?" dopo l'ultimo saldo.":"."):chi?esc(chi)+" è in pari.":"Tutti in pari."}</p>`;
+  const nt=[];
+  if(tot)nt.push(`I conti non tornano a zero (${esc(eur(tot/100,true))}): ${tot>0?"manca qualche perdita":"manca qualche vincita"} da segnare, quindi questi pagamenti non chiudono tutto.`);
+  if(periodo!=="tutto")nt.push("Calcolato solo su: "+esc((PERIODI.find(p=>p[0]===periodo)||[,""])[1])+".");
+  if(us)nt.push(`Conti ripartiti da zero dal saldo del ${fdata(us.d)}. <button type="button" class="link" id="annullaSaldo">Annulla quel saldo</button>`);
+  $("debnote").innerHTML=nt.join(" ");
+  $("saldato").hidden=!mov.length;
+}
 const barre=(lista,key,attr)=>{const m=Math.max(1,...lista.map(g=>Math.abs(g.s)));return lista.map(g=>`<div class="bar"${attr?` data-chi="${esc(g[key])}" style="cursor:pointer"`:""}><span class="n">${esc(g[key])}</span><span class="lft"><i style="width:${g.s<0?Math.abs(g.s)/m*100:0}%"></i></span><span class="rgt"><i style="width:${g.s>0?g.s/m*100:0}%"></i></span><span class="v ${cls(g.s)}">${esc(eur(g.s,true))}</span></div>`).join("")};
 
 function render(){
@@ -262,7 +297,7 @@ function render(){
   $("slab").textContent=chi?"Saldo di "+chi:"Saldo di tutti i giocatori";
   $("saldo").textContent=eur(tot,true);$("saldo").className="big "+cls(tot);
   $("chi").innerHTML=[["","Tutti"]].concat(tutti().map(n=>[n,n])).map(([k,l])=>`<button type="button" class="chip" data-c="${esc(k)}" aria-pressed="${k===chi}">${esc(l)}</button>`).join("");
-  const all=rows.filter(inPeriodo),pp={};
+  const all=partite().filter(inPeriodo),pp={};
   for(const r of all){(pp[r.p]||(pp[r.p]={p:r.p,s:0})).s+=r.a}
   const kl=Object.values(pp).sort((a,b)=>b.s-a.s);
   $("clsBox").hidden=!!chi;
@@ -293,13 +328,13 @@ function render(){
   $("tab").tBodies[0].innerHTML=lista.length?lista.map(g=>`<tr><td><b>${esc(g.g)}</b></td><td class="r">${g.n}</td><td class="r">${g.w} (${Math.round(g.w/g.n*100)}%)</td><td class="r pos">${esc(eur(g.sv))}</td><td class="r neg">${esc(eur(Math.abs(g.sp)))}</td><td class="r ${cls(g.s)}"><b>${esc(eur(g.s,true))}</b></td><td class="r">${g.max>0?esc(eur(g.max,true)):"—"}</td><td class="r">${g.min<0?esc(eur(g.min)):"—"}</td></tr>`).join(""):`<tr><td colspan="8" class="empty">Nessun dato.</td></tr>`;
 
   const fg=$("fgioco"),sel=fg.value;
-  const nomi=[...new Set([...GIOCHI,...rows.map(r=>r.g)])];
+  const nomi=[...new Set([...GIOCHI,...partite().map(r=>r.g)])];
   fg.innerHTML=`<option value="">Tutti i giochi</option>`+nomi.map(n=>`<option${n===sel?" selected":""}>${esc(n)}</option>`).join("");
   const q=$("cerca").value.trim().toLowerCase();
   const h=vis.filter(r=>(!fg.value||r.g===fg.value)&&(!q||(r.p+" "+r.g+" "+r.n).toLowerCase().includes(q))).reverse();
   $("hist").tBodies[0].innerHTML=h.map(r=>`<tr><td style="white-space:nowrap">${fdata(r.d)}</td><td><b>${esc(r.p)}</b></td><td>${esc(r.g)}</td><td>${esc(r.n)}</td><td class="r ${cls(r.a)}"><b>${esc(eur(r.a,true))}</b></td><td class="r"><button type="button" data-e="${esc(r.id)}">Modifica</button> <button type="button" data-x="${esc(r.id)}">Elimina</button></td></tr>`).join("");
-  $("vuoto").hidden=rows.length>0;
-  renderGames();draw();
+  $("vuoto").hidden=partite().length>0;
+  renderDeb();renderGames();draw();
 }
 
 function renderPlayers(){
@@ -316,7 +351,7 @@ function somma(){
 }
 
 function renderGames(){
-  const nomi=[...new Set([...GIOCHI,...rows.map(r=>r.g)])];
+  const nomi=[...new Set([...GIOCHI,...partite().map(r=>r.g)])];
   $("games").innerHTML=nomi.map(n=>`<button type="button" class="g" data-g="${esc(n)}" aria-pressed="${n===gioco}">${esc(n)}</button>`).join("");
 }
 
@@ -386,11 +421,21 @@ $("cerca").oninput=render;$("fgioco").onchange=render;
 $("hist").onclick=e=>{
   const ed=e.target.closest("[data-e]"),x=e.target.closest("[data-x]");
   if(ed){const r=rows.find(r=>r.id===ed.dataset.e);if(!r)return;editId=r.id;gioco=r.g;draft={[r.p]:{w:r.a>0,a:String(Math.abs(r.a))}};$("data").value=r.d;$("nota").value=r.n;$("altro").value="";$("ftitle").textContent="Modifica partita";$("save").textContent="Salva modifiche";$("cancel").hidden=false;renderGames();renderPlayers();$("form").scrollIntoView({behavior:"smooth",block:"start"})}
-  if(x){const r=rows.find(r=>r.id===x.dataset.x);if(!r)return;undoRow=r;del(r.id);$("tmsg").textContent=`Eliminata: ${r.p}, ${r.g} ${eur(r.a,true)}`;$("undo").hidden=false;$("toast").style.display="flex";clearTimeout(tt);tt=setTimeout(()=>$("toast").style.display="none",6000)}
+  if(x){const r=rows.find(r=>r.id===x.dataset.x);if(!r)return;undoRow=()=>put([r]);del(r.id);$("tmsg").textContent=`Eliminata: ${r.p}, ${r.g} ${eur(r.a,true)}`;$("undo").hidden=false;$("toast").style.display="flex";clearTimeout(tt);tt=setTimeout(()=>$("toast").style.display="none",6000)}
 };
-$("undo").onclick=()=>{if(undoRow)put([undoRow]);undoRow=null;$("toast").style.display="none"};
+$("undo").onclick=()=>{if(undoRow)undoRow();undoRow=null;$("toast").style.display="none"};
+let conferma=null;
+const testoSaldato=()=>{clearTimeout(conferma);conferma=null;$("saldato").textContent="Abbiamo saldato"};
+$("saldato").onclick=()=>{
+  if(!conferma){$("saldato").textContent="Sicuro? Tocca di nuovo per azzerare i debiti";conferma=setTimeout(testoSaldato,5000);return}
+  testoSaldato();
+  const m=clean(nid(),{p:"*",g:MARK,a:0,d:oggi(),n:"",t:Date.now()});
+  put([m]);undoRow=()=>del(m.id);
+  $("tmsg").textContent="Debiti azzerati: lo storico resta tutto";$("undo").hidden=false;$("toast").style.display="flex";clearTimeout(tt);tt=setTimeout(()=>$("toast").style.display="none",6000);
+};
+$("debnote").onclick=e=>{if(e.target.id==="annullaSaldo"){const u=ultimoSaldo();if(u)del(u.id)}};
 $("copia").onclick=async()=>{
-  const csv="data;giocatore;gioco;importo;nota\n"+[...rows].sort(ord).map(r=>[r.d,r.p,r.g,String(r.a).replace(".",","),r.n.replace(/;/g,",")].join(";")).join("\n");
+  const csv="data;giocatore;gioco;importo;nota\n"+partite().sort(ord).map(r=>[r.d,r.p,r.g,String(r.a).replace(".",","),r.n.replace(/;/g,",")].join(";")).join("\n");
   try{await navigator.clipboard.writeText(csv);$("copia").textContent="Copiato"}catch(e){$("copia").textContent="Copia non riuscita"}
   setTimeout(()=>$("copia").textContent="Copia CSV",2000);
 };
@@ -421,12 +466,12 @@ $("tira").onclick=()=>{
 $("usa").onclick=()=>{if(!uscito)return;gioco=uscito;$("altro").value="";renderGames();$("form").scrollIntoView({behavior:"smooth",block:"start"});const i=$("pls").querySelector("input");if(i)i.focus({preventScroll:true})};
 
 /* backup */
-$("bk").onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify({app:"vinti-e-persi",v:1,giocatori:players,partite:rows}));$("bkmsg").textContent=`Backup copiato: ${rows.length} partite.`}catch(e){$("bktxt").value=JSON.stringify({app:"vinti-e-persi",v:1,giocatori:players,partite:rows});$("bkmsg").textContent="Copia automatica non riuscita: seleziona il testo qui sopra e copialo."}};
+$("bk").onclick=async()=>{try{await navigator.clipboard.writeText(JSON.stringify({app:"vinti-e-persi",v:1,giocatori:players,partite:rows}));$("bkmsg").textContent=`Backup copiato: ${partite().length} partite.`}catch(e){$("bktxt").value=JSON.stringify({app:"vinti-e-persi",v:1,giocatori:players,partite:rows});$("bkmsg").textContent="Copia automatica non riuscita: seleziona il testo qui sopra e copialo."}};
 $("rip").onclick=()=>{
   try{
     const o=JSON.parse($("bktxt").value);const arr=Array.isArray(o)?o:o.partite;
     if(!Array.isArray(arr))throw 0;
-    const nuove=arr.filter(r=>r&&r.id&&Number(r.a)).map(r=>clean(String(r.id).slice(0,40),r));
+    const nuove=arr.filter(r=>r&&r.id&&(Number(r.a)||r.g===MARK)).map(r=>clean(String(r.id).slice(0,40),r));
     if(Array.isArray(o.giocatori)){for(const p of o.giocatori.map(x=>String(x).trim().slice(0,24)))if(p&&!players.includes(p)){players.push(p);giocatori(p)}}
     put(nuove);renderPlayers();
     $("bkmsg").textContent=`Ripristinate ${nuove.length} partite.`;$("bktxt").value="";
@@ -513,7 +558,7 @@ async function entra(code,crea){
       for(let i=0;i<mie.length;i+=500){const q=await c.from("partite").upsert(mie.slice(i,i+500).map(x=>riga(code,x)));if(q.error)throw q.error}
     }else{
       const r=await c.from("tavoli").select("codice").eq("codice",code).maybeSingle();if(r.error)throw r.error;
-      if(!r.data){msgTav("Nessun tavolo con il codice "+code);return false}
+      if(!r.data){msgTav("Nessun tavolo con il codice "+code);if(!tavolo)history.replaceState(null,"",location.pathname+location.search);return false}
     }
     collega(code);return true;
   }catch(e){console.warn(e);nonRiuscito();return false}

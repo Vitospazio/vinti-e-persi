@@ -223,23 +223,24 @@ const cls=v=>v>0?"pos":v<0?"neg":"";
 const fdata=d=>{const[y,m,g]=String(d).split("-");return g+"/"+m+"/"+y};
 const LS="vinti-e-persi:v1";
 
-/* Tavolo condiviso: configurazione del progetto Firebase (piano gratuito). null = solo dati locali. */
-const FIREBASE_CONFIG=null;
-const EMU=/[?&]emu\b/.test(location.search);
-const CFG=EMU?{apiKey:"demo",projectId:"demo-vinti-e-persi",appId:"demo"}:FIREBASE_CONFIG;
+/* Tavolo condiviso: progetto Supabase (piano gratuito). Vuoto = solo dati locali.
+   La chiave "anon" e' pubblica per natura: i dati sono protetti dalle regole in supabase.sql. */
+const SUPABASE={url:"https://yhvumplutalbzmuvpjju.supabase.co",key:"sb_publishable_25exZdKSr-jQdt0z6vujDw_ckS8km5j"};
+const CFG=SUPABASE.url&&SUPABASE.key?SUPABASE:null;
 
 let rows=[],periodo="tutto",gioco="Bestia",editId=null,undoRow=null,tt=null,chi="",players=[],draft={};
-let fb=null,tavolo="",unsubs=[],sync="",pronto=true,apri=false;
+let lib=null,sb=null,canale=null,timer=null,tavolo="",sync="",pronto=true,apri=false,coda=[],busy=false;
 const loadPlayers=()=>{try{return JSON.parse(localStorage.getItem(LS+":giocatori")||"[]").map(String)}catch(e){return[]}};
 try{periodo=localStorage.getItem(LS+":periodo")||"tutto";chi=localStorage.getItem(LS+":chi")||""}catch(e){}
 players=loadPlayers();
-const savePlayers=()=>{if(!tavolo)try{localStorage.setItem(LS+":giocatori",JSON.stringify(players))}catch(e){}};
+const saveCache=()=>{if(tavolo)try{localStorage.setItem(LS+":tavolo:"+tavolo,JSON.stringify({rows,players,coda}))}catch(e){}};
+const savePlayers=()=>{if(tavolo)return saveCache();try{localStorage.setItem(LS+":giocatori",JSON.stringify(players))}catch(e){}};
 const tutti=()=>[...new Set([...players,...rows.map(r=>r.p)])];
 const num=s=>parseFloat(String(s||"").replace(",","."));
 
 const clean=(id,o)=>({id,p:String(o.p||"Io").trim().slice(0,24)||"Io",g:String(o.g||"").slice(0,40),a:Number(o.a)||0,d:/^\d{4}-\d{2}-\d{2}$/.test(o.d)?o.d:oggi(),n:String(o.n||"").slice(0,80),t:Number(o.t)||0});
 const loadLocal=()=>{try{return JSON.parse(localStorage.getItem(LS)||"[]").map(r=>clean(r.id,r))}catch(e){return[]}};
-const saveLocal=()=>{if(!tavolo)try{localStorage.setItem(LS,JSON.stringify(rows))}catch(e){}};
+const saveLocal=()=>{if(tavolo)return saveCache();try{localStorage.setItem(LS,JSON.stringify(rows))}catch(e){}};
 
 function inPeriodo(r){
   if(periodo==="tutto")return true;
@@ -344,20 +345,17 @@ const ro=new ResizeObserver(draw);ro.observe(svg);
 
 function resetForm(){editId=null;draft={};$("nota").value="";$("altro").value="";$("data").value=oggi();$("ftitle").textContent="Nuova mano";$("save").textContent="Segna la mano";$("cancel").hidden=true;renderPlayers()}
 
-const dati=r=>({p:r.p,g:r.g,a:r.a,d:r.d,n:r.n,t:r.t});
-const pdoc=id=>fb.fs.doc(fb.db,"tavoli",tavolo,"partite",id);
-function remoto(fn){const b=fb.fs.writeBatch(fb.db);fn(b);b.commit().catch(errore)}
+const riga=(code,r)=>({tavolo:code,id:r.id,p:r.p,g:r.g,a:r.a,d:r.d,n:r.n,t:r.t});
+/* in un tavolo ogni modifica va in una coda salvata sul telefono e parte appena c'e' rete */
+function accoda(op){coda.push(op);saveCache();flush()}
 function put(list){
   const ids=new Set(list.map(r=>r.id));rows=rows.filter(x=>!ids.has(x.id)).concat(list);saveLocal();render();
-  if(tavolo)for(let i=0;i<list.length;i+=400)remoto(b=>list.slice(i,i+400).forEach(r=>b.set(pdoc(r.id),dati(r))));
+  if(tavolo)accoda({k:"put",r:list});
 }
-function del(id){rows=rows.filter(x=>x.id!==id);saveLocal();render();if(tavolo)remoto(b=>b.delete(pdoc(id)))}
-function giocatori(n,via){
-  if(!tavolo)return savePlayers();
-  const{fs,db}=fb;fs.updateDoc(fs.doc(db,"tavoli",tavolo),{giocatori:via?fs.arrayRemove(n):fs.arrayUnion(n)}).catch(errore);
-}
+function del(id){rows=rows.filter(x=>x.id!==id);saveLocal();render();if(tavolo)accoda({k:"del",id})}
+function giocatori(n,via){if(tavolo)accoda({k:"pl",n,via:!!via});else savePlayers()}
 function avviso(msg,ms){$("tmsg").textContent=msg;$("undo").hidden=true;$("toast").style.display="flex";clearTimeout(tt);tt=setTimeout(()=>$("toast").style.display="none",ms||4000)}
-function errore(e){console.warn(e);avviso(e&&e.code==="permission-denied"?"Il tavolo non ha accettato la modifica":"Problema di collegamento con il tavolo: riprova",5000)}
+function errore(e){console.warn(e);avviso("Il tavolo non ha accettato una modifica: controlla i dati",5000)}
 const nid=()=>"p"+Date.now().toString(36)+Math.random().toString(36).slice(2,7);
 
 $("form").addEventListener("submit",e=>{
@@ -436,56 +434,96 @@ $("rip").onclick=()=>{
 };
 
 /* tavolo condiviso */
-async function fbInit(){
-  if(fb)return fb;
-  const B="https://www.gstatic.com/firebasejs/10.14.1/";
-  const[{initializeApp},fs]=await Promise.all([import(B+"firebase-app.js"),import(B+"firebase-firestore.js")]);
-  const app=initializeApp(CFG);let db;
-  try{db=fs.initializeFirestore(app,{localCache:fs.persistentLocalCache({tabManager:fs.persistentMultipleTabManager()})})}catch(e){db=fs.getFirestore(app)}
-  if(EMU)fs.connectFirestoreEmulator(db,"127.0.0.1",8080);
-  return fb={db,fs};
-}
+const libreria=async()=>lib||(lib=await import("https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm"));
+/* l'intestazione x-tavolo e' il "lasciapassare": le regole del database mostrano solo il tavolo con quel codice */
+const client=code=>lib.createClient(CFG.url,CFG.key,{global:{headers:{"x-tavolo":code}},auth:{persistSession:false,autoRefreshToken:false}});
 const msgTav=m=>{const e=$("tmsg2");if(e)e.textContent=m};
 const pulisci=c=>String(c||"").toUpperCase().replace(/[^A-Z0-9]/g,"");
 const nonRiuscito=()=>msgTav(navigator.onLine?"Collegamento non riuscito: riprova tra poco":"Serve internet per entrare in un tavolo");
+const diRete=e=>!e||!e.code;
 function aggiorna(fn){const prima=tutti().join("\n");fn();render();if(!editId&&tutti().join("\n")!==prima)renderPlayers()}
-function stacca(){unsubs.forEach(u=>u());unsubs=[]}
-function collega(code){
-  stacca();tavolo=code;pronto=false;sync="";apri=false;
+function applicaCoda(){
+  for(const op of coda){
+    if(op.k==="put"){const ids=new Set(op.r.map(r=>r.id));rows=rows.filter(x=>!ids.has(x.id)).concat(op.r.map(r=>clean(r.id,r)))}
+    else if(op.k==="del")rows=rows.filter(x=>x.id!==op.id);
+    else players=op.via?players.filter(x=>x!==op.n):players.includes(op.n)?players:players.concat(op.n);
+  }
+}
+async function flush(){
+  if(busy||!tavolo||!sb)return;
+  busy=true;let fatto=false;const code=tavolo,c=sb;
+  try{
+    while(coda.length&&code===tavolo){
+      const op=coda[0];let err=null;
+      if(op.k==="put"){for(let i=0;i<op.r.length&&!err;i+=500)err=(await c.from("partite").upsert(op.r.slice(i,i+500).map(r=>riga(code,r)))).error}
+      else if(op.k==="del")err=(await c.from("partite").delete().eq("tavolo",code).eq("id",op.id)).error;
+      else{
+        const g=await c.from("tavoli").select("giocatori").eq("codice",code).maybeSingle();err=g.error;
+        if(!err){let a=((g.data||{}).giocatori||[]).map(String);a=op.via?a.filter(x=>x!==op.n):a.includes(op.n)?a:a.concat(op.n);err=(await c.from("tavoli").update({giocatori:a.slice(0,60)}).eq("codice",code)).error}
+      }
+      if(err){if(diRete(err))throw err;errore(err)}
+      if(code!==tavolo)break;
+      coda.shift();saveCache();fatto=true;
+    }
+    if(code===tavolo)sync="ok";
+  }catch(e){if(code===tavolo)sync="off"}
+  busy=false;renderTav();
+  if(fatto&&canale)canale.send({type:"broadcast",event:"cambio",payload:{}});
+}
+async function refresh(){
+  if(!tavolo||!sb)return;const code=tavolo,c=sb;
+  try{
+    const t=await c.from("tavoli").select("giocatori").eq("codice",code).maybeSingle();if(t.error)throw t.error;
+    let tutte=[];
+    for(let i=0;;i+=1000){const q=await c.from("partite").select("id,p,g,a,d,n,t").eq("tavolo",code).order("id").range(i,i+999);if(q.error)throw q.error;tutte=tutte.concat(q.data);if(q.data.length<1000)break}
+    if(code!==tavolo)return;
+    aggiorna(()=>{rows=tutte.map(r=>clean(r.id,r));players=((t.data||{}).giocatori||[]).map(String);applicaCoda();pronto=true});
+    saveCache();if(!coda.length)sync="ok";
+  }catch(e){console.warn(e);if(code===tavolo)sync="off"}
+  renderTav();
+}
+function stacca(){if(canale&&sb)sb.removeChannel(canale);canale=null;sb=null;clearInterval(timer);timer=null;coda=[]}
+async function collega(code){
+  stacca();tavolo=code;sync="";apri=false;
   try{localStorage.setItem(LS+":tavolo",code)}catch(e){}
   history.replaceState(null,"","#t="+code);
-  rows=[];players=[];resetForm();render();renderTav();
-  const{fs,db}=fb,tref=fs.doc(db,"tavoli",code);
-  unsubs.push(fs.onSnapshot(tref,s=>aggiorna(()=>{players=((s.data()||{}).giocatori||[]).map(String)}),errore));
-  unsubs.push(fs.onSnapshot(fs.collection(tref,"partite"),{includeMetadataChanges:true},q=>{
-    aggiorna(()=>{rows=q.docs.map(d=>clean(d.id,d.data()));pronto=true});
-    sync=q.metadata.fromCache?"off":q.metadata.hasPendingWrites?"invio":"ok";renderTav();
-  },errore));
+  let c={};try{c=JSON.parse(localStorage.getItem(LS+":tavolo:"+code)||"{}")}catch(e){}
+  rows=(Array.isArray(c.rows)?c.rows:[]).map(r=>clean(r.id,r));players=(Array.isArray(c.players)?c.players:[]).map(String);coda=Array.isArray(c.coda)?c.coda:[];pronto=Array.isArray(c.rows);
+  resetForm();render();renderTav();
+  try{await libreria()}catch(e){sync="off";renderTav();return}
+  if(code!==tavolo)return;
+  sb=client(code);
+  canale=sb.channel("tavolo-"+code).on("broadcast",{event:"cambio"},()=>refresh()).subscribe();
+  timer=setInterval(()=>{if(document.visibilityState==="visible")refresh()},30000);
+  await flush();refresh();
 }
+const riprendi=()=>{if(!tavolo)return;if(!sb)collega(tavolo);else flush().then(refresh)};
+addEventListener("online",riprendi);
+document.addEventListener("visibilitychange",()=>{if(document.visibilityState==="visible")riprendi()});
 async function entra(code,crea){
   code=pulisci(code);
   if(code.length<6||code.length>12){msgTav("Il codice è di 6 lettere o numeri");return false}
-  msgTav("Collegamento…");
+  msgTav(crea?"Creo il tavolo…":"Collegamento…");
   try{
-    const{fs,db}=await fbInit(),tref=fs.doc(db,"tavoli",code);
+    await libreria();const c=client(code);
     if(crea){
-      await fs.setDoc(tref,{giocatori:players.slice(0,60),creato:Date.now()});
+      const r=await c.from("tavoli").insert({codice:code,giocatori:players.slice(0,60),creato:Date.now()});
+      if(r.error){if(r.error.code==="23505")return "doppio";throw r.error}
       const mie=rows.slice();
-      for(let i=0;i<mie.length;i+=400){const b=fs.writeBatch(db);mie.slice(i,i+400).forEach(r=>b.set(fs.doc(tref,"partite",r.id),dati(r)));await b.commit()}
-    }else if(!(await fs.getDoc(tref)).exists()){msgTav("Nessun tavolo con il codice "+code);return false}
+      for(let i=0;i<mie.length;i+=500){const q=await c.from("partite").upsert(mie.slice(i,i+500).map(x=>riga(code,x)));if(q.error)throw q.error}
+    }else{
+      const r=await c.from("tavoli").select("codice").eq("codice",code).maybeSingle();if(r.error)throw r.error;
+      if(!r.data){msgTav("Nessun tavolo con il codice "+code);return false}
+    }
     collega(code);return true;
   }catch(e){console.warn(e);nonRiuscito();return false}
 }
 async function crea(){
   const A="ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-  msgTav("Creo il tavolo…");
-  try{
-    const{fs,db}=await fbInit();
-    for(let k=0;k<5;k++){
-      const c=Array.from(crypto.getRandomValues(new Uint32Array(6)),x=>A[x%A.length]).join("");
-      if(!(await fs.getDoc(fs.doc(db,"tavoli",c))).exists())return entra(c,true);
-    }
-  }catch(e){console.warn(e)}
+  for(let k=0;k<5;k++){
+    const c=Array.from(crypto.getRandomValues(new Uint32Array(6)),x=>A[x%A.length]).join("");
+    const r=await entra(c,true);if(r!=="doppio")return r;
+  }
   nonRiuscito();return false;
 }
 function esci(){
@@ -530,7 +568,7 @@ if(CFG){
   let salvato="";try{salvato=localStorage.getItem(LS+":tavolo")||""}catch(e){}
   const c=daLink();
   if(c&&c!==salvato)entra(c);
-  else if(salvato)fbInit().then(()=>collega(salvato)).catch(e=>{console.warn(e);nonRiuscito()});
+  else if(salvato)collega(pulisci(salvato));
 }
 }
 </script>
